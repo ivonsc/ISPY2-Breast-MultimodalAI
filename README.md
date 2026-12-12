@@ -39,7 +39,7 @@ Binary classification of **pathologic complete response (pCR)**:
   - Pre-contrast  
   - Early post-contrast  
   - Late post-contrast  
-- **Clinical variables**: Baseline clinicopathologic features (e.g., age, menopause status, HR/HER2 status, subtype indicators)
+- **Clinical variables**: age, menopausal status, baseline tumor volume (`tum_vol`), HR status, HER2 status and triple-negative status (`TripleNeg`), as used in `A2_clinical_lr.ipynb`, `B1` and `B2`
 
 ### Output
 - pCR (responder vs non-responder)
@@ -91,6 +91,23 @@ They can be obtained from:
 - **The Cancer Imaging Archive (TCIA)**  
   https://www.cancerimagingarchive.net/analysis-result/breastdcedl_ispy2/
 
+- **Zenodo (version used in this work)**  
+  https://zenodo.org/records/17274053  
+  Files used: `spy2_crop_min_dce.tar.gz` (DCE-MRI, ~12.3 GB) and `spy2_crop_min_mask.tar.gz` (tumor masks, ~46 MB).
+
+### Expected local layout
+
+Large files (imaging data, trained weights, embeddings) are **not tracked in git**. After downloading and extracting, the code expects:
+
+```text
+ISPY2-Breast-MultimodalAI/
+├── BreastDCEDL_ISPY2_min_crop/
+│   ├── dce/      # contents of spy2_crop_min_dce.tar.gz
+│   └── mask/     # contents of spy2_crop_min_mask.tar.gz
+├── metadata/BreastDCEDL_metadata_min_crop.csv
+└── results/      # created by the notebooks (model weights, embeddings)
+```
+
 Users should follow the corresponding data access policies and cite the original dataset publications when using these data.
 
 ---
@@ -125,11 +142,20 @@ This results in a **9-channel input tensor** of shape: (9, H, W)
 - Baseline clinical variables only
 - Class imbalance handled via class weighting
 
-### Multimodal model
+### Multimodal models
+Two fusion strategies are evaluated:
+
+**Feature-level (early) fusion**
 - MRI CNN used as a **fixed feature extractor**
 - 256-dimensional MRI embedding extracted after global average pooling
-- MRI embedding concatenated with clinical features
-- Logistic regression trained on fused features
+- MRI embedding concatenated with standardized clinical features
+- Logistic regression (L2, class-weighted) trained on fused features
+- Evaluated with supervised (B1) and SSL (B2) MRI embeddings
+
+**Decision-level (late) fusion**
+- Weighted average of the clinical and MRI model probabilities:  
+  \( p_{final} = \alpha\, p_{clin} + (1-\alpha)\, p_{img} \)
+- \( \alpha \) optimized on the validation set to maximize AUROC (optimal \( \alpha = 0.17 \))
 <p align="center">
 <img src="assets/models.png" width="700px">
 </p>
@@ -140,27 +166,36 @@ This results in a **9-channel input tensor** of shape: (9, H, W)
 - Optimizer: Adam (CNN)
 - Learning rate: \(1 \times 10^{-4}\)
 - Batch size: 8
-- Early stopping:
-  - patience = 5
-  - monitored on validation AUROC
-- Learning rate scheduling: ReduceLROnPlateau
+- Up to 60 epochs; best checkpoint selected by validation AUROC
+- Learning rate scheduling: ReduceLROnPlateau (monitors validation AUROC, halves LR after 10 stagnant epochs)
+- Class imbalance: `pos_weight = N_neg / N_pos` in BCEWithLogitsLoss
 
 ### Evaluation
-- Metric: **AUROC**
+- Metric: **AUROC**, complemented by precision, recall and F1 for the pCR-positive class and specificity
 - Evaluation performed at the **patient level**
-- Final results reported on the held-out test set
+- Final results reported on the predefined held-out test set
+- 95% confidence intervals for AUROC: Hanley & McNeil
+- Imaging-only models: 99 test patients; clinical-only and multimodal models: 96 test patients with complete clinical data (30 pCR, 66 non-pCR)
 <p align="center">
 <img src="assets/dataset_split.png" width="700px">
 </p>
 ---
 
-## Results (Test AUROC)
+## Results (held-out test set)
 
-| Model                          | AUROC |
-|--------------------------------|-------|
-| MRI-only (CNN)                 | 0.559 |
-| Clinical-only (Logistic Reg.)  | 0.725 |
-| Multimodal (MRI + Clinical)    | 0.726 |
+Results as reported in the CBMS 2026 paper (Table II).
+
+| Model                                  | AUROC (95% CI)     | Precision | Recall | F1   | Specificity |
+|----------------------------------------|--------------------|-----------|--------|------|-------------|
+| MRI-only CNN (no SSL)                  | 0.623 (0.50–0.75)  | N/A*      | 0.00   | 0.00 | 1.00        |
+| MRI-only CNN (SSL)                     | 0.582 (0.46–0.70)  | 0.44      | 0.22   | 0.29 | 0.87        |
+| Clinical-only (Logistic Regression)    | 0.733 (0.62–0.85)  | 0.83      | 0.17   | 0.28 | 0.98        |
+| Early fusion (no SSL)                  | 0.725 (0.61–0.84)  | 0.47      | 0.73   | 0.57 | 0.62        |
+| Early fusion (SSL)                     | 0.705              | 0.44      | 0.67   | 0.53 | 0.62        |
+| Decision-level fusion                  | 0.712 (0.59–0.83)  | 0.49      | 0.63   | 0.55 | 0.70        |
+
+Precision, recall and F1 refer to the pCR-positive class at a 0.5 threshold; specificity refers to the non-pCR class.  
+\*Precision undefined (no positive predictions).
 
 ---
 
@@ -170,8 +205,9 @@ ISPY2-Breast-MultimodalAI/
 │
 ├── A1_mri_cnn.ipynb          # Trains and evaluates the supervised MRI-only CNN baseline.
 ├── A2_clinical_lr.ipynb      # Benchmarks classical machine learning models using clinical variables.
-├── B1_multimodal.ipynb       # Feature-level multimodal fusion (MRI embeddings + clinical features).
-├── B2_multimodal.ipynb       # Decision-level fusion combining MRI and clinical model predictions.
+├── ssl.ipynb                 # SimCLR self-supervised pretraining of the MRI encoder.
+├── B1_multimodal.ipynb       # Feature-level fusion with supervised MRI embeddings + clinical features.
+├── B2_multimodal.ipynb       # Feature-level fusion with SSL MRI embeddings, and decision-level fusion (alpha-weighted).
 │
 ├── dataloader.py             # PyTorch data loading utilities for training, validation, and testing.
 ├── encoder.py                # CNN encoder and SimCLR self-supervised learning components.
@@ -180,6 +216,7 @@ ISPY2-Breast-MultimodalAI/
 ├── mri_dataset.py            # Dataset class for constructing 9-channel MRI inputs from DCE-MRI.
 ├── transformations.py        # MRI preprocessing and data augmentation pipeline.
 │
+├── requirements.txt          # Python dependencies.
 ├── README.md                 # Project overview, methodology, and reproducibility instructions.
 ├── LICENSE                   # License information.
 └── .gitignore                # Files and directories excluded from version control.
@@ -193,6 +230,16 @@ All experiments were run using fixed data splits and deterministic preprocessing
 Raw imaging and clinical data are **not redistributed** due to data usage agreements.
 
 This repository provides scripts and notebooks required to reproduce all reported results from the original data sources.
+
+---
+## Citation
+
+If you use this code, please cite:
+
+Sánchez-Cárdenas I-T, Cardenas M-I, Urquiza J.
+**Predicting Pathologic Complete Response in Breast Cancer: A Multimodal Benchmark Using Baseline DCE-MRI and Clinical Data.**
+2026 IEEE 39th International Symposium on Computer-Based Medical Systems (CBMS), pp. 449–454.
+https://doi.org/10.1109/CBMS69103.2026.00095
 
 ---
 ## References
